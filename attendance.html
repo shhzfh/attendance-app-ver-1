@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Automated Attendance Portal</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+    <style>
+        :root {
+            --primary: #2563eb;
+            --secondary: #64748b;
+            --success: #22c55e;
+            --bg: #f8fafc;
+        }
+
+        body { 
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; 
+            background-color: var(--bg);
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            color: #1e293b;
+        }
+
+        .container {
+            max-width: 600px;
+            width: 90%;
+            margin-top: 40px;
+            background: white;
+            padding: 2rem;
+            border-radius: 1rem;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.05);
+            text-align: center;
+        }
+
+        h1 { margin-bottom: 0.5rem; color: #0f172a; }
+        p { color: var(--secondary); margin-bottom: 2rem; }
+
+        .mode-selector {
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+            margin-bottom: 2rem;
+            background: #f1f5f9;
+            padding: 5px;
+            border-radius: 0.75rem;
+        }
+
+        .mode-btn {
+            flex: 1;
+            padding: 12px;
+            border: none;
+            border-radius: 0.5rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            background: transparent;
+            color: var(--secondary);
+        }
+
+        .mode-btn.active {
+            background: white;
+            color: var(--primary);
+            box-shadow: 0 4px 6px rgba(0,0,0,0.05);
+        }
+
+        #webcam-container {
+            position: relative;
+            width: 350px;
+            height: 350px;
+            margin: 0 auto;
+            border-radius: 1rem;
+            overflow: hidden;
+            border: 4px solid #e2e8f0;
+            background: #000;
+        }
+
+        #webcam-container canvas {
+            transform: scaleX(-1); /* Mirror view for natural feel */
+        }
+
+        .status-badge {
+            margin-top: 1.5rem;
+            display: inline-block;
+            padding: 6px 16px;
+            border-radius: 20px;
+            font-size: 0.875rem;
+            font-weight: 500;
+            background: #e2e8f0;
+        }
+
+        .scanning { background: #dbeafe; color: var(--primary); }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h1>Attendance Portal</h1>
+        <p>Position your face clearly in the frame to sign in/out.</p>
+        
+        <div class="mode-selector">
+            <button id="btnIn" class="mode-btn active" onclick="setMode('Sign In')">Sign In</button>
+            <button id="btnOut" class="mode-btn" onclick="setMode('Sign Out')">Sign Out</button>
+        </div>
+
+        <div id="webcam-container"></div>
+        
+        <div id="status" class="status-badge scanning">Initializing Camera...</div>
+    </div>
+
+    <script>
+        const MODEL_URL = "https://teachablemachine.withgoogle.com/models/_4RfcW6J3/"; 
+        const SCRIPT_URL = "https://script.google.com/macros/s/AKfycby0RhQsm17Tz0u2-oSxJNXsrI86HksEiPkImTCHExWvswoHtVP4l3N_xReQg71cX4tooA/exec";
+        
+        let model, webcam, currentMode = "Sign In", isProcessing = false;
+
+        function setMode(mode) {
+            currentMode = mode;
+            document.getElementById('btnIn').classList.toggle('active', mode === 'Sign In');
+            document.getElementById('btnOut').classList.toggle('active', mode === 'Sign Out');
+        }
+
+        async function init() {
+            try {
+                model = await tmImage.load(MODEL_URL + "model.json", MODEL_URL + "metadata.json");
+                webcam = new tmImage.Webcam(350, 350, true); 
+                await webcam.setup();
+                await webcam.play();
+                document.getElementById("webcam-container").appendChild(webcam.canvas);
+                document.getElementById("status").innerText = "Ready to Scan";
+                window.requestAnimationFrame(loop);
+            } catch (e) {
+                document.getElementById("status").innerText = "Error: Camera/Model Access Denied";
+            }
+        }
+
+        async function loop() {
+            webcam.update();
+            await predict();
+            window.requestAnimationFrame(loop);
+        }
+
+        async function predict() {
+            if (isProcessing) return;
+
+            const prediction = await model.predict(webcam.canvas);
+            for (let i = 0; i < model.getTotalClasses(); i++) {
+                if (prediction[i].probability > 0.85 && prediction[i].className !== "Background") {
+                    isProcessing = true;
+                    handleDetection(prediction[i].className);
+                    break;
+                }
+            }
+        }
+
+        function handleDetection(name) {
+            const statusBox = document.getElementById("status");
+            statusBox.innerText = `Matching: ${name}...`;
+
+            if (confirm(`Are you ${name}?`)) {
+                statusBox.innerText = "Uploading to Cloud...";
+                sendToSheets(name);
+            } else {
+                statusBox.innerText = "Retrying in 3s...";
+                setTimeout(() => { 
+                    isProcessing = false; 
+                    statusBox.innerText = "Ready to Scan";
+                }, 3000);
+            }
+        }
+
+        async function sendToSheets(name) {
+            try {
+                await fetch(SCRIPT_URL, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    body: JSON.stringify({ name: name, mode: currentMode })
+                });
+                alert(`✅ Successfully recorded ${currentMode} for ${name}`);
+            } catch (error) {
+                alert("Registration failed. Please contact IT.");
+            }
+            document.getElementById("status").innerText = "Ready to Scan";
+            setTimeout(() => { isProcessing = false; }, 5000);
+        }
+
+        init();
+    </script>
+</body>
+</html>
